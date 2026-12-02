@@ -60,6 +60,24 @@ func QueryApi(api core.Session, category string, entries, entryTypes, propsList 
 	DebugJson(query)
 
 	data, err := core.ApiCall(api, endpoint, defaultCallTimeout, query)
+	usedPoolSnapshotQuery := false
+	if endpoint == "zfs.snapshot.query" && err != nil {
+		var reply struct {
+			Error struct {
+				Code int `json:"code"`
+			} `json:"error"`
+		}
+		if json.Unmarshal(data, &reply) == nil && reply.Error.Code == -32601 {
+			usedPoolSnapshotQuery = true
+			extra := make(map[string]interface{})
+			if !params.shouldGetAllProps {
+				extra["properties"] = core.AppendIfMissing(propsList, "createtxg")
+			}
+			// Recursive dataset selection is already encoded in filter.
+			data, err = core.ApiCall(api, "pool.snapshot.query", defaultCallTimeout,
+				[]interface{}{filter, map[string]interface{}{"extra": extra}})
+		}
+	}
 	if err != nil {
 		return response, err
 	}
@@ -86,6 +104,7 @@ func QueryApi(api core.Session, category string, entries, entryTypes, propsList 
 	outputMap := make(map[string]map[string]interface{})
 	outputMapIntKeys := make([]int, 0, 0)
 	outputMapStrKeys := make([]string, 0, 0)
+	findClones := usedPoolSnapshotQuery && (params.shouldGetAllProps || slices.Contains(propsList, "clones"))
 
 	// Do not refactor this loop condition into a range!
 	// This loop modifies the size of resultsList as it iterates.
@@ -129,6 +148,13 @@ func QueryApi(api core.Session, category string, entries, entryTypes, propsList 
 				insertProperties(dict, innerPropsMap, nil, params.valueOrder)
 			}
 		}
+		if findClones {
+			clones, err := querySnapshotClones(api, primary)
+			if err != nil {
+				return response, fmt.Errorf("list clones of %s: %w", primary, err)
+			}
+			dict["clones"] = clones
+		}
 
 		outputMap[primary] = dict
 		if !params.shouldSkipKeyBuild {
@@ -146,6 +172,39 @@ func QueryApi(api core.Session, category string, entries, entryTypes, propsList 
 		strKeys:    outputMapStrKeys,
 	}
 	return response, nil
+}
+
+func querySnapshotClones(api core.Session, snapshot string) (string, error) {
+	// pool.snapshot.query can omit clones even when the property is requested.
+	filter := [][]string{{"origin.parsed", "=", snapshot}}
+	options := map[string][]string{"select": {"id"}}
+	data, err := core.ApiCall(api, "pool.dataset.query", defaultCallTimeout, []interface{}{filter, options})
+	if err != nil {
+		return "", err
+	}
+
+	var reply struct {
+		Result []struct{ ID string `json:"id"` } `json:"result"`
+	}
+	if err := json.Unmarshal(data, &reply); err != nil {
+		return "", err
+	}
+	if reply.Result == nil {
+		return "", errors.New("dataset query did not return a clone list")
+	}
+
+	clones := make([]string, 0, len(reply.Result))
+	for _, row := range reply.Result {
+		if row.ID == "" {
+			return "", errors.New("clone dataset has no id")
+		}
+		clones = append(clones, row.ID)
+	}
+	if len(clones) == 0 {
+		return "-", nil
+	}
+	slices.Sort(clones)
+	return strings.Join(clones, ","), nil
 }
 
 func MergeResponseInto(dst *typeQueryResponse, src *typeQueryResponse) {
