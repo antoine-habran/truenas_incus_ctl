@@ -69,13 +69,18 @@ func TestSnapshotDelete(t *testing.T) {
 }
 
 func TestSnapshotDeleteBulk(t *testing.T) {
-	FailIf(t, DoSimpleTest(
+	FailIf(t, DoTest(
 		t,
 		snapshotDeleteCmd,
 		deleteOrRollbackSnapshot,
 		map[string]interface{}{},
 		[]string{"dozer/testing/test3@readonly","dozer/testing/test4@readonly"},
-		"[\"zfs.snapshot.delete\",[[\"dozer/testing/test3@readonly\",{}],[\"dozer/testing/test4@readonly\",{}]]]",
+		[]string{
+			"[[],{\"limit\":1}]",
+			"[\"zfs.snapshot.delete\",[[\"dozer/testing/test3@readonly\",{}],[\"dozer/testing/test4@readonly\",{}]]]",
+		},
+		[]string{`{"result":[]}`, `{}`},
+		"",
 	))
 }
 

@@ -38,6 +38,18 @@ func BuildNameStrAndPropertiesJson(options FlagMap, nameStr string) []interface{
 	return []interface{}{nameStr, outMap}
 }
 
+func rpcMethodNotFound(data json.RawMessage, err error) bool {
+	if err == nil {
+		return false
+	}
+	var reply struct {
+		Error struct {
+			Code int `json:"code"`
+		} `json:"error"`
+	}
+	return json.Unmarshal(data, &reply) == nil && reply.Error.Code == -32601
+}
+
 func QueryApi(api core.Session, category string, entries, entryTypes, propsList []string, params typeQueryParams) (typeQueryResponse, error) {
 	response := typeQueryResponse{}
 	endpoint := category + ".query"
@@ -60,23 +72,15 @@ func QueryApi(api core.Session, category string, entries, entryTypes, propsList 
 	DebugJson(query)
 
 	data, err := core.ApiCall(api, endpoint, defaultCallTimeout, query)
-	usedPoolSnapshotQuery := false
-	if endpoint == "zfs.snapshot.query" && err != nil {
-		var reply struct {
-			Error struct {
-				Code int `json:"code"`
-			} `json:"error"`
+	usedPoolSnapshotQuery := endpoint == "zfs.snapshot.query" && rpcMethodNotFound(data, err)
+	if usedPoolSnapshotQuery {
+		extra := make(map[string]interface{})
+		if !params.shouldGetAllProps {
+			extra["properties"] = core.AppendIfMissing(propsList, "createtxg")
 		}
-		if json.Unmarshal(data, &reply) == nil && reply.Error.Code == -32601 {
-			usedPoolSnapshotQuery = true
-			extra := make(map[string]interface{})
-			if !params.shouldGetAllProps {
-				extra["properties"] = core.AppendIfMissing(propsList, "createtxg")
-			}
-			// Recursive dataset selection is already encoded in filter.
-			data, err = core.ApiCall(api, "pool.snapshot.query", defaultCallTimeout,
-				[]interface{}{filter, map[string]interface{}{"extra": extra}})
-		}
+		// Recursive dataset selection is already encoded in filter.
+		data, err = core.ApiCall(api, "pool.snapshot.query", defaultCallTimeout,
+			[]interface{}{filter, map[string]interface{}{"extra": extra}})
 	}
 	if err != nil {
 		return response, err

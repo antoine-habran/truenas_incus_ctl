@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"encoding/json"
 	"errors"
 	"strings"
 	"truenas/truenas_incus_ctl/core"
@@ -103,6 +104,32 @@ func init() {
 	rootCmd.AddCommand(snapshotCmd)
 }
 
+func writeSnapshot(api core.Session, operation string, timeout int64, params []interface{}, remap map[string][]interface{}, count int, wait bool) (json.RawMessage, error) {
+	legacy := "zfs.snapshot." + operation
+	modern := "pool.snapshot." + operation
+	call := func(method string) (json.RawMessage, error) {
+		if remap == nil {
+			return core.ApiCall(api, method, timeout, params)
+		}
+		data, _, err := MaybeBulkApiCall(api, method, timeout, params, remap, wait)
+		return data, err
+	}
+	if count > 1 {
+		// Select the namespace before submitting a bulk job. Retrying a job
+		// after it is accepted could repeat operations that already succeeded.
+		data, err := core.ApiCall(api, "zfs.snapshot.query", timeout,
+			[]interface{}{[]interface{}{}, map[string]int{"limit": 1}})
+		if rpcMethodNotFound(data, err) {
+			return call(modern)
+		}
+	}
+	data, err := call(legacy)
+	if count == 1 && rpcMethodNotFound(data, err) {
+		return call(modern)
+	}
+	return data, err
+}
+
 func cloneSnapshot(cmd *cobra.Command, api core.Session, args []string) error {
 	cmd.SilenceUsage = true
 
@@ -114,7 +141,7 @@ func cloneSnapshot(cmd *cobra.Command, api core.Session, args []string) error {
 	params := []interface{}{outMap}
 	DebugJson(params)
 
-	out, err := core.ApiCall(api, "zfs.snapshot.clone", defaultCallTimeout, params)
+	out, err := writeSnapshot(api, "clone", defaultCallTimeout, params, nil, 1, false)
 	if err != nil {
 		return err
 	}
@@ -171,11 +198,11 @@ func createSnapshot(cmd *cobra.Command, api core.Session, args []string) error {
 		delMap := make(map[string]interface{})
 		delMap["recursive"] = true
 		delObjRemap := map[string][]interface{}{"": core.ToAnyArray(args)}
-		_, _, _ = MaybeBulkApiCall(api, "zfs.snapshot.delete", 10, []interface{}{args[0], delMap}, delObjRemap, true)
+		_, _ = writeSnapshot(api, "delete", 10, []interface{}{args[0], delMap}, delObjRemap, len(args), true)
 	}
 
 	objRemap := map[string][]interface{}{"dataset": core.ToAnyArray(datasetList), "name": core.ToAnyArray(nameList)}
-	out, _, err := MaybeBulkApiCall(api, "zfs.snapshot.create", 10, params, objRemap, false)
+	out, err := writeSnapshot(api, "create", 10, params, objRemap, len(args), false)
 	if err != nil {
 		return err
 	}
@@ -204,7 +231,7 @@ func deleteOrRollbackSnapshot(cmd *cobra.Command, api core.Session, args []strin
 	cmd.SilenceUsage = true
 
 	objRemap := map[string][]interface{}{"": core.ToAnyArray(snapshots)}
-	out, _, err := MaybeBulkApiCall(api, "zfs.snapshot."+cmdType, 10, params, objRemap, false)
+	out, err := writeSnapshot(api, cmdType, 10, params, objRemap, len(snapshots), false)
 	if err != nil {
 		return err
 	}
